@@ -1,13 +1,9 @@
 name: ising_ib
 channels:
-  - pytorch
   - conda-forge
-  - defaults
 dependencies:
-  - python=3.11
-  - numpy>=1.26
-  - pytorch>=2.2
-  - matplotlib>=3.8
-  - pip
-  - pip:
-      - safetensors>=0.4
+  - python=3.12
+  - numpy=2.5.4
+  - pytorch=2.14.1
+  - matplotlib=3.11.2
+  - safetensors=0.8.0

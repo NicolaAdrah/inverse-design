@@ -2,8 +2,52 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from safetensors.numpy import save_file
 
+from config import LOG_HISTORY_KEYS, RATIO_HISTORY_KEYS
+
+# Process-wide, at import: everything that imports this module trains in float64.
 torch.set_default_dtype(torch.float64) 
+
+RNG_PURPOSES = dict(teacher=2, data=3, init=4, batches=5, noises=6)
+
+
+def stream(cfg, purpose, seed):
+    # "legacy" (the default): the plain seed, and seed + 1 for the noise; streams of different purposes can coincide.
+    # "independent": each stream is keyed by seed and purpose, which changes every number.
+    scheme = cfg.get("rng_scheme", "legacy")
+    if scheme == "legacy":
+        return np.random.default_rng(seed + 1 if purpose == "noises" else seed)
+    if scheme == "independent":
+        return np.random.default_rng([seed, RNG_PURPOSES[purpose]])
+    raise ValueError(f"unknown rng_scheme {scheme!r}")
+
+
+def atomic_write_text(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def atomic_save_tensors(tensors, path):
+    tmp = path.with_name(path.name + ".tmp")
+    save_file({key: np.ascontiguousarray(value) for key, value in tensors.items()}, tmp)
+    tmp.replace(path)
+
+
+def floor_crossing(steps, curve, floor):
+    # First logged step from which the curve stays below the floor; None if it does not end there or is not finite.
+    if not np.isfinite(curve).all() or curve[-1] >= floor:
+        return None
+    above = np.flatnonzero(curve >= floor)
+    return int(steps[above[-1] + 1]) if len(above) else int(steps[0])
+
+
+def select_on_validation(mean_val, crossings, floor):
+    # Lowest mean validation MSE, clipped at the float floor; settings at the floor go by how early they reach it.
+    score = np.maximum(np.asarray(mean_val, dtype=float), floor)
+    tie = np.array([np.inf if c is None else c for c in crossings], dtype=float)
+    return min(range(len(score)), key=lambda i: (score[i], tie[i], i))
 
 
 def h(a, b):
@@ -36,6 +80,10 @@ class Problem:
     X_test_t: torch.Tensor
     y_test_t: torch.Tensor
     w_star_t: torch.Tensor
+    X_val: np.ndarray = None
+    y_val: np.ndarray = None
+    X_val_t: torch.Tensor = None
+    y_val_t: torch.Tensor = None
 
     def matrix(self, w):
         J = np.zeros((self.n, self.n))
@@ -48,14 +96,15 @@ def build_problem(cfg: dict) -> Problem:
     ii, jj = np.triu_indices(n, k=1)  # count each interaction once
     d = len(ii)
     N = int(np.floor(cfg["ratio"] * d))
-    assert 1 <= N < d
+    if not 1 <= N < d:
+        raise ValueError(f"need 1 <= N < d, got N={N}, d={d}")
 
-    teacher_rng = np.random.default_rng(cfg["teacher_seed"])
+    teacher_rng = stream(cfg, "teacher", cfg["teacher_seed"])
     w_star = np.where(teacher_rng.random(d) < 0.5, 1.0, -1.0)
-    data_rng = np.random.default_rng(cfg["data_seed"])
+    data_rng = stream(cfg, "data", cfg["data_seed"])
 
-    def design(count):
-        s = data_rng.choice([-1.0, 1.0], size=(count, n))
+    def design(count, rng=data_rng):
+        s = rng.choice([-1.0, 1.0], size=(count, n))
         return s[:, ii] * s[:, jj] / np.sqrt(d)
 
     X = design(N)
@@ -63,8 +112,12 @@ def build_problem(cfg: dict) -> Problem:
     y_clean = X @ w_star
     y = y_clean + cfg["acquisition_noise"] * data_rng.standard_normal(N)
     y_test = X_test @ w_star
+    X_val, y_val = None, None
+    if cfg.get("n_val"):  # optional and from its own stream: the draws above and below do not change
+        X_val = design(cfg["n_val"], np.random.default_rng([cfg["data_seed"], 1]))
+        y_val = X_val @ w_star
 
-    init_rng = np.random.default_rng(cfg["init_seed"])
+    init_rng = stream(cfg, "init", cfg["init_seed"])
     a0 = init_rng.normal(cfg["a_mean"], cfg["a_std"], d)
     b0 = init_rng.normal(0, cfg["b_std"], d)
     w0 = h(a0, b0)  
@@ -76,14 +129,20 @@ def build_problem(cfg: dict) -> Problem:
         X_t=torch.as_tensor(X), y_t=torch.as_tensor(y),
         y_clean_t=torch.as_tensor(y_clean), X_test_t=torch.as_tensor(X_test),
         y_test_t=torch.as_tensor(y_test), w_star_t=torch.as_tensor(w_star),
+        X_val=X_val, y_val=y_val,
+        X_val_t=None if X_val is None else torch.as_tensor(X_val),
+        y_val_t=None if y_val is None else torch.as_tensor(y_val),
     )
 
 
 def train(problem: Problem, cfg: dict, parameterized, lr, fresh_noise, steps, batch_size,
           lam=0.0, record=False, training_seed=None):
+    # batch_size = 0 is full batch; otherwise a batch is drawn with replacement.
+    if parameterized and lam != 0.0:
+        raise ValueError("lam is the explicit penalty of the non-parameterized models; the parameterized model takes none")
     ts = cfg["training_seed"] if training_seed is None else training_seed
-    batches = np.random.default_rng(ts)
-    noises = np.random.default_rng(ts + 1)
+    batches = stream(cfg, "batches", ts)
+    noises = stream(cfg, "noises", ts)
 
     if parameterized:
         a = torch.tensor(problem.a0, requires_grad=True)
@@ -95,12 +154,9 @@ def train(problem: Problem, cfg: dict, parameterized, lr, fresh_noise, steps, ba
         optimizer = torch.optim.SGD([w_param], lr=lr)
         current_w = lambda: w_param
 
-    history = {key: [] for key in ("step", "train_mse", "train_observed_mse", "test_mse", "D1",
-                                    "predictor_rms", "charge_rms", "mean_abs_u", "mean_abs_v",
-                                    "sample_u", "sample_v")}
-    for key in ("ratio_step", "ratio_count", "delta_charge", "delta_predictor",
-                "change_ratio", "ratio_reliable"):
-        history[key] = []
+    history = {key: [] for key in LOG_HISTORY_KEYS + RATIO_HISTORY_KEYS}
+    if problem.X_val_t is not None:
+        history["val_mse"] = []
     measure_ratio = record and parameterized
     if measure_ratio:
         with torch.no_grad():
@@ -115,6 +171,8 @@ def train(problem: Problem, cfg: dict, parameterized, lr, fresh_noise, steps, ba
             history["train_mse"].append(torch.mean((problem.X_t @ w_now - problem.y_clean_t) ** 2).item())
             history["train_observed_mse"].append(torch.mean((problem.X_t @ w_now - problem.y_t) ** 2).item())
             history["test_mse"].append(torch.mean((problem.X_test_t @ w_now - problem.y_test_t) ** 2).item())
+            if problem.X_val_t is not None:
+                history["val_mse"].append(torch.mean((problem.X_val_t @ w_now - problem.y_val_t) ** 2).item())
             history["D1"].append(torch.abs(w_now - problem.w_star_t).sum().item())
             history["predictor_rms"].append(torch.sqrt(torch.mean(w_now * w_now)).item())
             history["charge_rms"].append(
