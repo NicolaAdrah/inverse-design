@@ -1,4 +1,5 @@
 import json
+import warnings
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -32,7 +33,7 @@ plt.rcParams.update({
 def load_results():
     results = json.loads(RESULTS_JSON_PATH.read_text())
     saved_cfg = results["config"]
-    if saved_cfg != CONFIG:
+    if {key: value for key, value in saved_cfg.items() if key != "rng_scheme"} != CONFIG:
         print("WARNING: config.py has changed since these results were produced; "
               "figures will still be drawn from the saved arrays, but rerun "
               "search_best_settings.py + run_final_experiment.py to refresh them.")
@@ -50,10 +51,9 @@ def load_results():
         for name in MODEL_ORDER
     }
     problem = build_problem(saved_cfg)
-    assert np.allclose(problem.w_star, weights["teacher"]), (
-        "Saved teacher weights don't match config.py's seeds -- results.json "
-        "and config.py are out of sync."
-    )
+    if not np.allclose(problem.w_star, weights["teacher"]):
+        raise RuntimeError("The teacher rebuilt from results.json's config differs from the saved one: results.json and "
+                           "the arrays come from different runs, or build_problem or the random generators have changed.")
     return saved_cfg, problem, model_repeats
 
 
@@ -84,8 +84,8 @@ def draw_fields(ax, title="Binary parametrization"):
     limit = PLOT["field_limit"]
     grid = np.linspace(-limit, limit, PLOT["field_grid"])
     U, V = np.meshgrid(grid, grid)
-    H = (3 * U ** 2 * V - V ** 3 + 3 * V) / 2
-    CHI = U ** 3 - 3 * U * V ** 2 + 3 * U
+    H = h(U, V)
+    CHI = charge(U, V)
     blue, orange = MODEL_COLORS["parameterized"], MODEL_COLORS["regularized"]
     ax.contour(U, V, H, levels=[-2, -1.5, -1, -0.5, -0.2, 0, 0.2, 0.5, 1, 1.5, 2],
                colors=blue, linewidths=2.2, linestyles="solid")
@@ -129,14 +129,15 @@ def draw_training(ax, cfg, model_repeats, title="Training and test"):
             ax.plot(steps, display_mean, color=color, ls=line_style,
                     label=f"{label}: {sub_label}")
             ax.fill_between(steps, np.maximum(mean_val - std_val, PLOT["mse_floor"]),
-                            mean_val + std_val, color=color, alpha=0.15, linewidth=0)
+                            np.maximum(mean_val + std_val, PLOT["mse_floor"]), color=color, alpha=0.15, linewidth=0)
     ax.set(xlabel="SGD update", ylabel="Prediction MSE (mean over repeats)", title=title)
     style_axes(ax)
     ax.set_yscale("log")
     ax.set_yticks([1e0, 1e-4, 1e-8, 1e-12, 1e-16])
     ax.yaxis.set_minor_locator(NullLocator())
+    ax.set_ylim(bottom=PLOT["mse_axis_bottom"])  # nothing is drawn under the floor: the space holds the legend
     ax.set_box_aspect(1)
-    inside_legend(ax, loc="upper right")
+    inside_legend(ax, loc="lower left")
 
 
 def draw_matrices(axes, cax, problem, model_repeats, titles=None, repeat_idx=0):
@@ -168,7 +169,8 @@ def draw_ratio(ax, cfg, model_repeats, title="Charge and predictor changes"):
         ratio_stack.append(ratios)
     ratio_step = model_repeats["parameterized"]["H"][0]["ratio_step"]
     stacked = np.stack(ratio_stack)
-    with np.errstate(invalid="ignore"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)  # a window masked in every repeat is nan by design
         mean_ratio = np.nanmean(stacked, axis=0)
         std_ratio = np.nanstd(stacked, axis=0)
     ax.plot(ratio_step, mean_ratio, color=CHARGE_COLOR, label=r"$\Delta\chi/(\Delta w+\varepsilon)$ (mean)")
@@ -211,9 +213,9 @@ def draw_histogram(ax, w_star, model_repeats, errors=False, title=None, repeat_i
            title=title or (("Recovery errors" if errors else "Learned weights")
                             + f" (repeat {repeat_idx})"))
     style_axes(ax)
-    ax.set_ylim(bottom=0)
     ax.margins(y=0.18)
-    inside_legend(ax, loc="upper right")
+    ax.set_ylim(bottom=0)
+    inside_legend(ax, loc="upper right" if errors else "upper center")  # the peaks: at 0, or at -1 and +1
 
 
 def draw_charge(ax, model_repeats, title="Charge convergence"):
@@ -237,10 +239,10 @@ def draw_M2(ax, model_repeats, title="Charge second moment"):
     charge_stack = np.stack([hist["charge_rms"] for hist in model_repeats["parameterized"]["H"]])
     steps = model_repeats["parameterized"]["H"][0]["step"]
     m2_stack = charge_stack ** 2
-    mean_values = np.maximum(np.mean(m2_stack, axis=0), PLOT["charge_floor"])
+    mean_values = np.maximum(np.mean(m2_stack, axis=0), PLOT["m2_floor"])
     std_values = np.std(m2_stack, axis=0)
     ax.plot(steps, mean_values, color=CHARGE_COLOR, label=r"$M_{2,w}(k)=\langle\chi^2\rangle$ (mean)")
-    ax.fill_between(steps, np.maximum(mean_values - std_values, PLOT["charge_floor"]),
+    ax.fill_between(steps, np.maximum(mean_values - std_values, PLOT["m2_floor"]),
                      mean_values + std_values, color=CHARGE_COLOR, alpha=0.15, linewidth=0,
                      label=r"$\pm 1$ std over repeats")
     ax.set(xlabel="SGD update", ylabel="$M_{2,w}$", title=title)

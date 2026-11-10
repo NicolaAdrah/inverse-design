@@ -1,0 +1,16 @@
+# Only code, the summary figures and tables, result data as JSON, and the environment are tracked.
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/environment.yml
+!/*.py
+!/*.sh
+!/figures/
+!/tables/
+!/results/
+/results/*/*
+!/results/*/*.json
+/results/best_settings.fingerprint
+*.tmp
+__pycache__/
