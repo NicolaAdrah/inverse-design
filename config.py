@@ -1,3 +1,6 @@
+import hashlib
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -35,22 +38,27 @@ CONFIG = dict(
 )
 
 
+def _require(condition, message):
+    if not condition:
+        raise ValueError(f"invalid CONFIG: {message}")
+
+
 def _validate(cfg):
-    assert cfg["n_spins"] >= 3 and 0 < cfg["ratio"] < 1
+    _require(cfg["n_spins"] >= 3 and 0 < cfg["ratio"] < 1, "n_spins >= 3 and 0 < ratio < 1")
     for key in ("regularized_batch_size", "parameterized_batch_size", "vanilla_batch_size"):
-        assert isinstance(cfg[key], int) and cfg[key] >= 0
-    assert cfg["n_test"] > 0 and cfg["log_every"] > 0
+        _require(isinstance(cfg[key], int) and cfg[key] >= 0, f"{key} must be an int >= 0")
+    _require(cfg["n_test"] > 0 and cfg["log_every"] > 0, "n_test and log_every must be positive")
     for key in ("regularized_lrs", "parameterized_lrs", "vanilla_lrs"):
-        assert cfg[key] and all(np.isfinite(v) and v > 0 for v in cfg[key])
+        _require(cfg[key] and all(np.isfinite(v) and v > 0 for v in cfg[key]), f"{key} must be finite and positive")
     for key in ("lambdas", "parameterized_noises"):
-        assert cfg[key] and all(np.isfinite(v) and v >= 0 for v in cfg[key])
-    assert min(cfg["acquisition_noise"], cfg["regularized_fresh_noise"],
-               cfg["vanilla_fresh_noise"], cfg["a_std"], cfg["b_std"]) >= 0
-    assert min(cfg["regularized_steps"], cfg["parameterized_steps"], cfg["vanilla_steps"]) > 0
-    assert isinstance(cfg["ratio_window"], int) and cfg["ratio_window"] >= 1
-    assert cfg["ratio_mode"] in ("mean_step", "endpoint")
-    assert np.isfinite(cfg["ratio_epsilon"]) and cfg["ratio_epsilon"] > 0
-    assert isinstance(cfg["n_repeats"], int) and cfg["n_repeats"] >= 1
+        _require(cfg[key] and all(np.isfinite(v) and v >= 0 for v in cfg[key]), f"{key} must be finite and >= 0")
+    _require(min(cfg["acquisition_noise"], cfg["regularized_fresh_noise"],
+                 cfg["vanilla_fresh_noise"], cfg["a_std"], cfg["b_std"]) >= 0, "noises and stds must be >= 0")
+    _require(min(cfg["regularized_steps"], cfg["parameterized_steps"], cfg["vanilla_steps"]) > 0, "steps must be positive")
+    _require(isinstance(cfg["ratio_window"], int) and cfg["ratio_window"] >= 1, "ratio_window must be an int >= 1")
+    _require(cfg["ratio_mode"] in ("mean_step", "endpoint"), "unknown ratio_mode")
+    _require(np.isfinite(cfg["ratio_epsilon"]) and cfg["ratio_epsilon"] > 0, "ratio_epsilon must be finite and positive")
+    _require(isinstance(cfg["n_repeats"], int) and cfg["n_repeats"] >= 1, "n_repeats must be an int >= 1")
 
 
 _validate(CONFIG)
@@ -67,13 +75,31 @@ RATIO_HISTORY_KEYS = (
 HISTORY_KEYS = LOG_HISTORY_KEYS + RATIO_HISTORY_KEYS
 
 REPO_ROOT = Path(__file__).resolve().parent
-RESULTS_DIR = REPO_ROOT / "results"
+RESULTS_DIR = Path(os.environ.get("ISING_RESULTS_DIR") or REPO_ROOT / "results")
 FIGURES_DIR = RESULTS_DIR / "figures"
 
 BEST_SETTINGS_PATH = RESULTS_DIR / "best_settings.json"
+BEST_SETTINGS_FINGERPRINT_PATH = RESULTS_DIR / "best_settings.fingerprint"
+PARTIAL_DIR = RESULTS_DIR / "partial"
 RESULTS_JSON_PATH = RESULTS_DIR / "results.json"
 WEIGHTS_PATH = RESULTS_DIR / "weights.safetensors"
 HISTORIES_PATH = RESULTS_DIR / "histories.safetensors"
+
+SEARCH_KEYS = (
+    "n_spins", "ratio", "n_test", "teacher_seed", "data_seed", "init_seed", "training_seed",
+    "a_mean", "a_std", "b_std", "acquisition_noise",
+    "regularized_batch_size", "parameterized_batch_size", "vanilla_batch_size",
+    "lambdas", "regularized_lrs", "regularized_fresh_noise", "regularized_steps",
+    "parameterized_lrs", "parameterized_noises", "parameterized_steps",
+    "vanilla_lrs", "vanilla_fresh_noise", "vanilla_steps",
+    "latent_limit", "weight_limit",
+)
+NEAR_TIE_D1 = 1e-9  # two exact recoveries closer than this in D1 differ by float64 rounding only
+
+
+def search_fingerprint(cfg):
+    payload = json.dumps([{key: cfg[key] for key in SEARCH_KEYS}, cfg.get("rng_scheme", "legacy")], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 PLOT = dict(
     dpi=300,
@@ -86,11 +112,13 @@ PLOT = dict(
     line_width=3.0,
     tick_count=4,
     mse_floor=1e-16,
+    mse_axis_bottom=1e-30,
     charge_floor=1e-16,
     field_limit=2.0,
     field_grid=501,
     histogram_bins=CONFIG["hist_bins"],
 )
+PLOT["m2_floor"] = PLOT["charge_floor"] ** 2  # M2 is the square of the charge RMS
 
 MODEL_COLORS = dict(
     parameterized="#0072B2",
