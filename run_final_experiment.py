@@ -10,31 +10,59 @@ from safetensors.numpy import load_file
 from config import (CONFIG, REPO_ROOT, RESULTS_DIR, BEST_SETTINGS_FINGERPRINT_PATH, BEST_SETTINGS_PATH, RESULTS_JSON_PATH, WEIGHTS_PATH,
                     HISTORIES_PATH, PARTIAL_DIR, search_fingerprint)
 from common import atomic_save_tensors, atomic_write_text, build_problem, train
+from mpi_pool import SIZE, is_root, log, run_tasks
+
+MODEL_NAMES = ("parameterized", "regularized", "vanilla")
 
 
-def run_repeats(problem, cfg, name, parameterized, settings, n_rep):
-    # Each finished repeat is kept in PARTIAL_DIR, so a failure loses nothing and a rerun continues from it.
-    weights, histories = [], []
-    base_seed = cfg["training_seed"]
-    PARTIAL_DIR.mkdir(parents=True, exist_ok=True)
+def cache_path(cfg, name, settings, r):
     tag = hashlib.sha256(json.dumps([cfg, settings], sort_keys=True).encode() + (REPO_ROOT / "common.py").read_bytes()).hexdigest()[:12]
-    for r in range(n_rep):
-        cached = PARTIAL_DIR / f"{name}_{tag}_r{r}.safetensors"
-        if cached.exists():
-            hist = load_file(cached)
-            w = hist.pop("final_weights")
-            print(f"  repeat {r + 1}/{n_rep} restored from {cached.name}")
-        else:
-            try:
-                w, hist = train(problem, cfg, parameterized, **settings, record=True, training_seed=base_seed + r)
-            except FloatingPointError as error:
-                raise FloatingPointError(f"{name}, repeat {r} (training seed {base_seed + r}): {error}. "
-                                         f"The finished repeats are kept in {PARTIAL_DIR}.") from error
-            atomic_save_tensors({**hist, "final_weights": w}, cached)
-        weights.append(w)
-        histories.append(hist)
-        print(f"  repeat {r + 1}/{n_rep} done (final D1={np.abs(w - problem.w_star).sum():.6g})")
-    return weights, histories
+    return PARTIAL_DIR / f"{name}_{tag}_r{r}.safetensors"
+
+
+def train_repeat(problem, cfg, task):
+    # One repeat, on any rank. Each finished repeat is kept in PARTIAL_DIR, so a failure loses nothing and a rerun
+    # continues from it. Returns (w, history, None, restored) or (None, None, error message, False).
+    name, parameterized, settings, r = task
+    cached = cache_path(cfg, name, settings, r)
+    if cached.exists():
+        hist = load_file(cached)
+        return hist.pop("final_weights"), hist, None, True
+    seed = cfg["training_seed"] + r
+    try:
+        w, hist = train(problem, cfg, parameterized, **settings, record=True, training_seed=seed)
+    except FloatingPointError as error:
+        return None, None, (f"{name}, repeat {r} (training seed {seed}): {error}. "
+                            f"The finished repeats are kept in {PARTIAL_DIR}."), False
+    atomic_save_tensors({**hist, "final_weights": w}, cached)
+    return w, hist, None, False
+
+
+def run_all_repeats(problem, cfg, best_settings, n_rep):
+    # Every repeat of every model in one pool; returns {name: (weights, histories)} on rank 0, None elsewhere.
+    tasks = [(name, name == "parameterized", best_settings[name]["settings"], r)
+             for name in MODEL_NAMES for r in range(n_rep)]
+
+    def report(index, result):
+        name, _, _, r = tasks[index]
+        w, _, error, restored = result
+        if error is None:
+            how = "restored from cache" if restored else "done"
+            print(f"  {name} repeat {r + 1}/{n_rep} {how} (final D1={np.abs(w - problem.w_star).sum():.6g})", flush=True)
+
+    log(f"Training {len(tasks)} runs on {max(SIZE - 1, 1)} worker(s)")
+    results = run_tasks(lambda task: train_repeat(problem, cfg, task), tasks,
+                        cost=lambda task: (3 if task[1] else 1) * task[2]["steps"], on_result=report)
+    if not is_root():
+        return None
+    errors = [error for _, _, error, _ in results if error is not None]
+    if errors:
+        raise FloatingPointError("\n".join(errors))
+    out = {}
+    for i, name in enumerate(MODEL_NAMES):
+        chunk = results[i * n_rep:(i + 1) * n_rep]
+        out[name] = ([w for w, _, _, _ in chunk], [hist for _, hist, _, _ in chunk])
+    return out
 
 
 def flatten_histories(name, histories):
@@ -76,21 +104,20 @@ def main():
     if args.rng_scheme != "legacy" and not os.environ.get("ISING_RESULTS_DIR"):
         parser.error("--rng-scheme independent changes every number: set ISING_RESULTS_DIR so the saved results stay")
     cfg = dict(CONFIG, rng_scheme=args.rng_scheme) if args.rng_scheme != "legacy" else CONFIG
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    problem = build_problem(cfg)
+    problem = build_problem(cfg)  # every rank builds the same instance from the seeds
     best_settings = json.loads(BEST_SETTINGS_PATH.read_text())
-    if BEST_SETTINGS_FINGERPRINT_PATH.exists() and BEST_SETTINGS_FINGERPRINT_PATH.read_text().strip() != search_fingerprint(cfg):
-        print("WARNING: config.py has changed since best_settings.json was selected; "
-              "rerun search_best_settings.py before trusting these results.")
     n_rep = cfg["n_repeats"]
-
-    print(f"Retraining each winning configuration {n_rep} times...")
-    print("Parameterized:")
-    W_bin, H_bin = run_repeats(problem, cfg, "parameterized", True, best_settings["parameterized"]["settings"], n_rep)
-    print("Regularized:")
-    W_reg, H_reg = run_repeats(problem, cfg, "regularized", False, best_settings["regularized"]["settings"], n_rep)
-    print("Vanilla:")
-    W_van, H_van = run_repeats(problem, cfg, "vanilla", False, best_settings["vanilla"]["settings"], n_rep)
+    if is_root():
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        PARTIAL_DIR.mkdir(parents=True, exist_ok=True)
+        if BEST_SETTINGS_FINGERPRINT_PATH.exists() and BEST_SETTINGS_FINGERPRINT_PATH.read_text().strip() != search_fingerprint(cfg):
+            print("WARNING: config.py has changed since best_settings.json was selected; "
+                  "rerun search_best_settings.py before trusting these results.")
+        print(f"Retraining each winning configuration {n_rep} times...", flush=True)
+    trained = run_all_repeats(problem, cfg, best_settings, n_rep)
+    if not is_root():
+        return
+    (W_bin, H_bin), (W_reg, H_reg), (W_van, H_van) = (trained[name] for name in MODEL_NAMES)
 
     metrics = {
         "parameterized": summarize(W_bin, H_bin, problem.w_star, n_rep),

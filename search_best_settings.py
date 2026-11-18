@@ -1,13 +1,33 @@
 import argparse
+import functools
+import hashlib
 import json
 import os
+import shutil
 
 import numpy as np
 
-from config import BEST_SETTINGS_FINGERPRINT_PATH, BEST_SETTINGS_PATH, CONFIG, NEAR_TIE_D1, PLOT, RESULTS_DIR, search_fingerprint
+from config import (BEST_SETTINGS_FINGERPRINT_PATH, BEST_SETTINGS_PATH, CONFIG, NEAR_TIE_D1, PLOT, REPO_ROOT, RESULTS_DIR,
+                    search_fingerprint)
 from common import atomic_write_text, build_problem, floor_crossing, select_on_validation, train
+from mpi_pool import PARALLEL, SIZE, is_root, log, run_tasks
 
 RANDOMIZED_MODES = ("init", "all", "initw", "allw")
+MODEL_NAMES = ("regularized", "parameterized", "vanilla")  # search order; parameterized runs cost ~3x a plain one
+
+
+def task_cost(parameterized, settings):
+    return (3 if parameterized else 1) * settings["steps"]
+
+
+def progress(total):
+    done = [0]
+
+    def report(index, _):
+        done[0] += 1
+        if PARALLEL:
+            log(f"  [{done[0]}/{total} runs finished]")
+    return report
 
 
 def warn_about_selection(table, best, filename):
@@ -21,21 +41,29 @@ def warn_about_selection(table, best, filename):
             print(f"WARNING ({filename}): the winner sits on the grid edge {knob}={best[knob]}; the grid may be truncated.")
 
 
-def search(problem, cfg, parameterized, candidates, filename, tie_tolerance=0.0):
+def train_candidate(problem, cfg, parameterized, settings):
+    # (D1, None) or (None, error message); runs on any rank.
+    try:
+        w, _ = train(problem, cfg, parameterized, **settings)
+    except FloatingPointError as error:
+        return None, str(error)
+    return float(np.abs(w - problem.w_star).sum()), None
+
+
+def search(candidates, outcomes, filename, tie_tolerance=0.0):
+    # Replays the selection over the finished runs, in candidate order, exactly as the serial loop did.
     table, best, best_D1 = [], None, np.inf
-    for settings in candidates:
+    for settings, (score, error) in zip(candidates, outcomes, strict=True):
         row = dict(settings)
-        try:
-            w, _ = train(problem, cfg, parameterized, **settings)
-            score = float(np.abs(w - problem.w_star).sum())
+        if error is None:
             row.update(D1=score, status="ok")
             if score < best_D1 - tie_tolerance:
                 best, best_D1 = dict(settings), score
-        except FloatingPointError as error:
-            row.update(D1=None, status=str(error))
+        else:
+            row.update(D1=None, status=error)
         table.append(row)
         print(row, flush=True)
-        atomic_write_text(RESULTS_DIR / filename, json.dumps(table, indent=2))
+    atomic_write_text(RESULTS_DIR / filename, json.dumps(table, indent=2))
     if best is None:
         raise RuntimeError(f"All candidates in {filename} failed. Revise the learning-rate grid.")
     print("Best settings:", best, "raw D1:", best_D1)
@@ -43,37 +71,58 @@ def search(problem, cfg, parameterized, candidates, filename, tie_tolerance=0.0)
     return best, best_D1
 
 
-def randomized_search(cfg, parameterized, candidates, filename, reps):
-    # Every candidate on every randomisation, as many validation as test points; selected on validation, reported on test.
-    # In mode "init" the models that start from w0 = 0 repeat one run: only the parameterized model's u0 varies there.
+def randomized_runs(cfg, reps):
     from run_ising_extra import seeded_config
 
+    return [dict(seeded_config(cfg, mode, rep), n_val=cfg["n_test"]) for mode in RANDOMIZED_MODES for rep in range(reps)]
+
+
+@functools.lru_cache(maxsize=2)
+def _randomized_problem(seeded_json):
+    # 73 MB each and 0.05 s to build: every rank keeps only the latest few instead of all 4 x reps of them.
+    return build_problem(json.loads(seeded_json))
+
+
+def train_randomized(task):
+    # One (candidate, randomisation) run; finished runs are cached on disk, so an interrupted search resumes.
+    seeded, parameterized, settings = task
+    key = json.dumps([seeded, parameterized, settings], sort_keys=True)
+    tag = hashlib.sha256(key.encode() + (REPO_ROOT / "common.py").read_bytes()).hexdigest()[:20]
+    cached = RESULTS_DIR / "randomized" / "partial" / f"{tag}.json"
+    if cached.exists():
+        return json.loads(cached.read_text())
+    problem = _randomized_problem(json.dumps(seeded, sort_keys=True))
+    try:
+        w, history = train(problem, seeded, parameterized, **settings, record=True)
+        out = dict(error=None, val_curve=history["val_mse"].tolist(), steps=history["step"].tolist(),
+                   test=float(history["test_mse"][-1]), D1=float(np.abs(w - problem.w_star).sum()))
+    except FloatingPointError as error:
+        out = dict(error=str(error))
+    atomic_write_text(cached, json.dumps(out))
+    return out
+
+
+def randomized_search(candidates, outcomes, filename):
+    # Every candidate on every randomisation, as many validation as test points; selected on validation, reported on test.
+    # In mode "init" the models that start from w0 = 0 repeat one run: only the parameterized model's u0 varies there.
+    # outcomes[c][r]: candidate c on randomisation r. A candidate fails with the first failing randomisation, as before.
     out_dir = RESULTS_DIR / "randomized"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    runs = []
-    for mode in RANDOMIZED_MODES:
-        for rep in range(reps):
-            seeded = dict(seeded_config(cfg, mode, rep), n_val=cfg["n_test"])
-            runs.append((seeded, build_problem(seeded)))
     table = []
-    for settings in candidates:
+    for settings, runs in zip(candidates, outcomes, strict=True):
         row = dict(settings)
-        try:
-            val, test, D1, curves = [], [], [], []
-            for seeded, problem in runs:
-                w, history = train(problem, seeded, parameterized, **settings, record=True)
-                curves.append(history["val_mse"])
-                val.append(history["val_mse"][-1])
-                test.append(history["test_mse"][-1])
-                D1.append(float(np.abs(w - problem.w_star).sum()))
-            row.update(val_mse=float(np.mean(val)), test_mse=float(np.mean(test)), test_mse_std=float(np.std(test, ddof=1)),
-                       D1=float(np.mean(D1)), status="ok",
-                       crossing=floor_crossing(history["step"], np.mean(curves, axis=0), PLOT["mse_floor"]))
-        except FloatingPointError as error:
-            row.update(val_mse=None, status=str(error))
+        failed = next((run for run in runs if run["error"] is not None), None)
+        if failed is None:
+            curves = [run["val_curve"] for run in runs]
+            test = [run["test"] for run in runs]
+            row.update(val_mse=float(np.mean([c[-1] for c in curves])), test_mse=float(np.mean(test)),
+                       test_mse_std=float(np.std(test, ddof=1)), D1=float(np.mean([run["D1"] for run in runs])),
+                       status="ok",
+                       crossing=floor_crossing(np.asarray(runs[-1]["steps"]), np.mean(curves, axis=0), PLOT["mse_floor"]))
+        else:
+            row.update(val_mse=None, status=failed["error"])
         table.append(row)
         print(row, flush=True)
-        atomic_write_text(out_dir / filename, json.dumps(table, indent=2))
+    atomic_write_text(out_dir / filename, json.dumps(table, indent=2))
     finite = [row for row in table if row["status"] == "ok"]
     if not finite:
         raise RuntimeError(f"All candidates in {filename} failed. Revise the learning-rate grid.")
@@ -81,6 +130,27 @@ def randomized_search(cfg, parameterized, candidates, filename, reps):
     print("Selected on validation:", best)
     atomic_write_text(out_dir / filename.replace("_search", "_selected"), json.dumps(best, indent=2))
     return best
+
+
+def run_randomized(cfg, candidates_by_model, reps):
+    # One pool for all models x candidates x randomisations, so every rank stays busy until the very end.
+    if is_root():
+        (RESULTS_DIR / "randomized" / "partial").mkdir(parents=True, exist_ok=True)
+    runs = randomized_runs(cfg, reps)
+    tasks = [(seeded, name == "parameterized", settings)
+             for name in MODEL_NAMES for settings in candidates_by_model[name] for seeded in runs]
+    log(f"Randomized search: {len(tasks)} runs on {max(SIZE - 1, 1)} worker(s)")
+    results = run_tasks(train_randomized, tasks, cost=lambda t: task_cost(t[1], t[2]), on_result=progress(len(tasks)))
+    if not is_root():
+        return
+    position = 0
+    for name in MODEL_NAMES:
+        candidates = candidates_by_model[name]
+        outcomes = [results[position + c * len(runs): position + (c + 1) * len(runs)] for c in range(len(candidates))]
+        position += len(candidates) * len(runs)
+        print(f"\n=== {name} ({len(candidates)} candidates x {len(runs)} randomisations) ===")
+        randomized_search(candidates, outcomes, f"{name}_search.json")
+    shutil.rmtree(RESULTS_DIR / "randomized" / "partial", ignore_errors=True)  # every table is written
 
 
 def candidate_lists(cfg):
@@ -123,30 +193,35 @@ def parse_arguments():
 def main():
     args = parse_arguments()
     cfg = dict(CONFIG, rng_scheme=args.rng_scheme) if args.rng_scheme != "legacy" else CONFIG
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    if is_root():
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     regularized_candidates, parameterized_candidates, vanilla_candidates = candidate_lists(cfg)
+    candidates_by_model = dict(regularized=regularized_candidates, parameterized=parameterized_candidates,
+                               vanilla=vanilla_candidates)
     if args.protocol == "randomized":
-        randomized_search(cfg, False, regularized_candidates, "regularized_search.json", args.reps)
-        randomized_search(cfg, True, parameterized_candidates, "parameterized_search.json", args.reps)
-        randomized_search(cfg, False, vanilla_candidates, "vanilla_search.json", args.reps)
+        run_randomized(cfg, candidates_by_model, args.reps)
         return
 
-    problem = build_problem(cfg)
-    print(f"n={problem.n}, d={problem.d}, N={problem.N}, actual N/d={problem.N / problem.d:.6f}, "
-          f"test size={len(problem.y_test)}")
-    tolerance = args.tie_tolerance
-    print(f"\n=== Part 1: regularized model ({len(regularized_candidates)} candidates) ===")
-    best_reg, score_reg = search(problem, cfg, False, regularized_candidates, "regularized_search.json", tolerance)
-    print(f"\n=== Part 2: parameterized model ({len(parameterized_candidates)} candidates) ===")
-    best_bin, score_bin = search(problem, cfg, True, parameterized_candidates, "parameterized_search.json", tolerance)
-    print(f"\n=== Part 3: vanilla regression ({len(vanilla_candidates)} candidates) ===")
-    best_van, score_van = search(problem, cfg, False, vanilla_candidates, "vanilla_search.json", tolerance)
+    problem = build_problem(cfg)  # every rank builds the same instance from the seeds
+    log(f"n={problem.n}, d={problem.d}, N={problem.N}, actual N/d={problem.N / problem.d:.6f}, "
+        f"test size={len(problem.y_test)}")
+    tasks = [(name == "parameterized", settings) for name in MODEL_NAMES for settings in candidates_by_model[name]]
+    log(f"Training {len(tasks)} candidates on {max(SIZE - 1, 1)} worker(s)")
+    outcomes = run_tasks(lambda task: train_candidate(problem, cfg, *task), tasks,
+                         cost=lambda task: task_cost(*task), on_result=progress(len(tasks)))
+    if not is_root():
+        return
 
-    best_settings = dict(
-        regularized=dict(settings=best_reg, D1=score_reg),
-        parameterized=dict(settings=best_bin, D1=score_bin),
-        vanilla=dict(settings=best_van, D1=score_van),
-    )
+    tolerance = args.tie_tolerance
+    best, position = {}, 0
+    for part, name in enumerate(MODEL_NAMES, start=1):
+        candidates = candidates_by_model[name]
+        label = "vanilla regression" if name == "vanilla" else f"{name} model"
+        print(f"\n=== Part {part}: {label} ({len(candidates)} candidates) ===")
+        best[name] = search(candidates, outcomes[position:position + len(candidates)], f"{name}_search.json", tolerance)
+        position += len(candidates)
+
+    best_settings = {name: dict(settings=best[name][0], D1=best[name][1]) for name in MODEL_NAMES}
     atomic_write_text(BEST_SETTINGS_PATH, json.dumps(best_settings, indent=2))
     atomic_write_text(BEST_SETTINGS_FINGERPRINT_PATH, search_fingerprint(cfg) + "\n")
     print(f"\nSaved winning settings for all three models to {BEST_SETTINGS_PATH}")

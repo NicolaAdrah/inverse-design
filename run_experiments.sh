@@ -2,6 +2,7 @@
 # Trains every additional experiment and writes its results under results/. One process per GPU, resumable.
 # Usage: GPUS=0,1,2,3 DATA_ROOT=/path/to/datasets [PYTHON=python] [RAW=.] ./run_experiments.sh [stage ...]
 # Stages: ising extra nn images analyse (default: all, in this order); images runs every dataset in one queue.
+# Optional MPIRUN="mpirun -n K ..." spreads the CPU-only `extra` stage over K-1 MPI workers (see mpi_queue.py).
 # DATA_ROOT holds MNIST/raw, FashionMNIST/raw and cifar-10-batches-bin. Raw outputs go to $RAW/results_*.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -68,7 +69,15 @@ for stage in "${STAGES[@]}"; do
     echo "=== $stage: $(date -Iseconds)"
     case "$stage" in
         ising) ising | queue ;;
-        extra) extra | xargs -P "${CPU_PARALLEL:-$(nproc)}" -d '\n' -I CELL bash -c "$PYTHON run_ising_extra.py CELL --out $RAW/results_ising_extra" ;;
+        extra)
+            if [ -n "${MPIRUN:-}" ]; then
+                # Across the nodes of an MPI allocation, e.g. MPIRUN="mpirun -n 65 -x OMP_NUM_THREADS=1".
+                extra | sed "s|^|$PYTHON run_ising_extra.py |; s|\$| --out $RAW/results_ising_extra|" > "$RAW/extra_commands.txt"
+                $MPIRUN "$PYTHON" mpi_queue.py "$RAW/extra_commands.txt"
+            else
+                extra | xargs -P "${CPU_PARALLEL:-$(nproc)}" -d '\n' -I CELL bash -c "$PYTHON run_ising_extra.py CELL --out $RAW/results_ising_extra"
+            fi
+            ;;
         nn) nn | queue ;;
         images)
             {

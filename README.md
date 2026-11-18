@@ -47,6 +47,31 @@ python make_figures.py
 ```
 The figures will be saved in `results/figures/` in both PDF and PNG formats, visually comparing the parameterized model against the regularized and vanilla baselines.
 
+## Running in Parallel with MPI
+
+`search_best_settings.py`, `run_final_experiment.py` and `mpi_queue.py` spread their independent training runs over MPI ranks
+(`mpi_pool.py`): rank 0 hands out runs, every other rank trains one run at a time. The output files are byte-identical to
+a serial run for any number of ranks. Without `mpi4py`, or with one rank, the scripts run serially as before.
+
+Install `mpi4py` against the MPI you launch with (on a cluster, load its MPI module first):
+
+```bash
+MPICC=$(which mpicc) python -m pip install --no-binary=mpi4py mpi4py
+```
+
+Run with one more rank than the workers you want (rank 0 sleeps between messages):
+
+```bash
+mpirun -n 11 -x OMP_NUM_THREADS=1 python search_best_settings.py
+mpirun -n 11 -x OMP_NUM_THREADS=1 python run_final_experiment.py
+mpirun -n 65 -x OMP_NUM_THREADS=1 python search_best_settings.py --protocol randomized
+```
+
+Every run is a 300k-step SGD trajectory, so the paper-protocol search gains nothing beyond 28 workers (one per candidate)
+and the final experiment nothing beyond 30; the randomized search has 1120 runs and scales to hundreds of cores.
+Interrupted randomized searches and final experiments resume from their cached runs. `slurm_mpi.sh` is a SLURM template,
+and `MPIRUN="mpirun -n K" ./run_experiments.sh extra` spreads the `extra` stage over several nodes through `mpi_queue.py`.
+
 ## Note on Reproducibility
 
 All seeds are explicitly set in `config.py`, which fixes the problem instance and the sequence of random draws; float64 trajectories can still differ at rounding level between machines and library builds:
