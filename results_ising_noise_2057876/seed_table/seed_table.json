@@ -1,0 +1,162 @@
+{
+  "settings": {
+    "parameterized": {
+      "batch_size": 1,
+      "lr": 0.9,
+      "fresh_noise": 0.4,
+      "steps": 300000
+    },
+    "regularized": {
+      "batch_size": 1,
+      "lam": 0.1,
+      "lr": 1.8,
+      "fresh_noise": 0.0,
+      "steps": 300000
+    },
+    "vanilla": {
+      "lam": 0.0,
+      "lr": 1.5,
+      "fresh_noise": 0.0,
+      "steps": 300000,
+      "batch_size": 1
+    }
+  },
+  "rows": [
+    {
+      "mode": "paper",
+      "rep": 0,
+      "init_seed": 27,
+      "D1_parameterized": 2.220446049250313e-16,
+      "test_mse_parameterized": 1.539333362288802e-33,
+      "D1_regularized": 2.287614542240135e-12,
+      "test_mse_regularized": 3.0589686366024566e-30,
+      "D1_vanilla": 892.9643996919688,
+      "test_mse_vanilla": 0.40881585921799213
+    },
+    {
+      "mode": "init",
+      "rep": 0,
+      "init_seed": 10000,
+      "D1_parameterized": 1.1102230246251565e-16,
+      "test_mse_parameterized": 1.5392393227407362e-33,
+      "D1_regularized": 2.287614542240135e-12,
+      "test_mse_regularized": 3.0589686366024566e-30,
+      "D1_vanilla": 892.9643996919688,
+      "test_mse_vanilla": 0.40881585921799213
+    },
+    {
+      "mode": "all",
+      "rep": 0,
+      "init_seed": 50000,
+      "D1_parameterized": 2.220446049250313e-16,
+      "test_mse_parameterized": 2.767019662287599e-33,
+      "D1_regularized": 2.159938894408242e-12,
+      "test_mse_regularized": 2.824008145632978e-30,
+      "D1_vanilla": 914.1623577609844,
+      "test_mse_vanilla": 0.41619086722879567
+    },
+    {
+      "mode": "initw",
+      "rep": 0,
+      "init_seed": 10000,
+      "D1_parameterized": 2.220446049250313e-16,
+      "test_mse_parameterized": 2.7369270069065485e-33,
+      "D1_regularized": 2.3530066783905568e-12,
+      "test_mse_regularized": 3.1015092658186726e-30,
+      "D1_vanilla": 899.8921966256189,
+      "test_mse_vanilla": 0.41310248923431625
+    },
+    {
+      "mode": "allw",
+      "rep": 0,
+      "init_seed": 50000,
+      "D1_parameterized": 3.3306690738754696e-16,
+      "test_mse_parameterized": 3.353826442218085e-33,
+      "D1_regularized": 2.1362911439837262e-12,
+      "test_mse_regularized": 2.897364000730223e-30,
+      "D1_vanilla": 925.2216193123033,
+      "test_mse_vanilla": 0.4217052386739396
+    },
+    {
+      "mode": "init",
+      "rep": 1,
+      "init_seed": 10001,
+      "D1_parameterized": 3.3306690738754696e-16,
+      "test_mse_parameterized": 3.931605425534256e-33,
+      "D1_regularized": 2.287614542240135e-12,
+      "test_mse_regularized": 3.0589686366024566e-30,
+      "D1_vanilla": 892.9643996919688,
+      "test_mse_vanilla": 0.40881585921799213
+    },
+    {
+      "mode": "all",
+      "rep": 1,
+      "init_seed": 50001,
+      "D1_parameterized": 2.220446049250313e-16,
+      "test_mse_parameterized": 1.8446797748583993e-33,
+      "D1_regularized": 2.147615418834903e-12,
+      "test_mse_regularized": 2.6985792896325828e-30,
+      "D1_vanilla": 909.328375510411,
+      "test_mse_vanilla": 0.37188317980570484
+    },
+    {
+      "mode": "initw",
+      "rep": 1,
+      "init_seed": 10001,
+      "D1_parameterized": 5.551115123125783e-16,
+      "test_mse_parameterized": 5.469434155054005e-33,
+      "D1_regularized": 2.2118973319606994e-12,
+      "test_mse_regularized": 2.797159178750945e-30,
+      "D1_vanilla": 905.1781224413573,
+      "test_mse_vanilla": 0.41948747588656676
+    },
+    {
+      "mode": "allw",
+      "rep": 1,
+      "init_seed": 50001,
+      "D1_parameterized": 2.220446049250313e-16,
+      "test_mse_parameterized": 1.701198934397031e-33,
+      "D1_regularized": 2.3436808049837055e-12,
+      "test_mse_regularized": 3.1351672837278434e-30,
+      "D1_vanilla": 909.1351012566308,
+      "test_mse_vanilla": 0.3780219654183279
+    },
+    {
+      "mode": "init",
+      "rep": 2,
+      "init_seed": 10002,
+      "D1_parameterized": 3.3306690738754696e-16,
+      "test_mse_parameterized": 1.3443188494873844e-33,
+      "D1_regularized": 2.287614542240135e-12,
+      "test_mse_regularized": 3.0589686366024566e-30,
+      "D1_vanilla": 892.9643996919688,
+      "test_mse_vanilla": 0.40881585921799213
+    }
+  ],
+  "n": 10,
+  "mean": {
+    "D1_parameterized": 2.7755575615628914e-16,
+    "D1_regularized": 2.2502888441522372e-12,
+    "D1_vanilla": 903.4775371675181,
+    "test_mse_parameterized": 2.6227582935772847e-33,
+    "test_mse_regularized": 2.968966171070307e-30,
+    "test_mse_vanilla": 0.4055654653119619
+  },
+  "ci95_halfwidth": {
+    "D1_parameterized": 8.577806107116823e-17,
+    "D1_regularized": 5.743291415133455e-14,
+    "D1_vanilla": 7.947681257174762,
+    "test_mse_parameterized": 9.484186816135653e-34,
+    "test_mse_regularized": 1.0831352774091953e-31,
+    "test_mse_vanilla": 0.01206263693512469
+  },
+  "max": {
+    "D1_parameterized": 5.551115123125783e-16,
+    "D1_regularized": 2.3530066783905568e-12,
+    "D1_vanilla": 925.2216193123033,
+    "test_mse_parameterized": 5.469434155054005e-33,
+    "test_mse_regularized": 3.1351672837278434e-30,
+    "test_mse_vanilla": 0.4217052386739396
+  },
+  "note": "CI: two-sided 95% Student-t interval of the mean over the rows above (paper row included)."
+}

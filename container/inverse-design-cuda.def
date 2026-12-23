@@ -1,0 +1,116 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+%labels
+    Description "ising_ib: Linux x86_64, Python 3.12, CUDA 12.6 PyTorch, Open MPI, mpi4py"
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+
+    # This image is intended for Linux x86_64 (including x86_64 Lima VMs).
+    # Fail explicitly rather than accidentally building a Linux ARM image.
+    test "$(uname -m)" = "x86_64" || {
+        echo "ERROR: This definition requires an x86_64 build environment." >&2
+        exit 1
+    }
+
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl bzip2
+    rm -rf /var/lib/apt/lists/*
+
+    # Miniforge for Linux x86_64, not macOS / Apple Silicon.
+    curl -fsSL \
+        https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+        -o /tmp/miniforge.sh
+    bash /tmp/miniforge.sh -b -p /opt/conda
+    rm /tmp/miniforge.sh
+
+    # Retain the original scientific Python and Open MPI environment.
+    # Do not install conda-forge's CPU-only PyTorch package.
+    /opt/conda/bin/conda config --set channel_priority strict
+    /opt/conda/bin/conda create -y -n ising_ib \
+        --override-channels -c conda-forge \
+        "python=3.12" \
+        "numpy=2.5.4" \
+        "matplotlib=3.11.2" \
+        "safetensors=0.8.0" \
+        "mpi=*=openmpi" \
+        openmpi \
+        mpi4py \
+        pip
+
+    # Official PyTorch wheel, built for CUDA 12.6 and Linux x86_64.
+    # Its CUDA runtime dependencies are installed via pip.
+    # An NVIDIA GPU or driver is NOT needed during the image build.
+    # Pip downloads and extracts large CUDA wheels. Keep its temporary files
+    # on the container's disk-backed rootfs, not the VM's small /tmp tmpfs.
+    mkdir -p /opt/pip-build-tmp
+    export TMPDIR=/opt/pip-build-tmp
+    df -h /tmp "$TMPDIR" /opt/conda
+
+    /opt/conda/envs/ising_ib/bin/python -m pip install --no-cache-dir \
+        'torch==2.14.1+cu126' \
+        --index-url https://download.pytorch.org/whl/cu126
+
+    rm -rf /opt/pip-build-tmp
+    unset TMPDIR
+
+    /opt/conda/bin/conda clean -afy
+
+%environment
+    export PATH="/opt/conda/envs/ising_ib/bin:/opt/conda/bin:$PATH"
+    export CONDA_DEFAULT_ENV="ising_ib"
+    export MPLBACKEND="Agg"
+
+%runscript
+    exec python "$@"
+
+%test
+    set -eu
+    python - <<'PY'
+import platform
+import sys
+import numpy
+import torch
+import matplotlib
+import safetensors
+from mpi4py import MPI
+
+assert platform.machine() == "x86_64", platform.machine()
+assert sys.version_info[:2] == (3, 12), sys.version
+assert numpy.__version__ == "2.5.4", numpy.__version__
+assert torch.__version__.startswith("2.14.1+cu126"), torch.__version__
+assert torch.version.cuda == "12.6", torch.version.cuda
+assert matplotlib.__version__ == "3.11.2", matplotlib.__version__
+assert safetensors.__version__ == "0.8.0", safetensors.__version__
+print("Architecture:", platform.machine())
+print("PyTorch:", torch.__version__)
+print("CUDA runtime in PyTorch:", torch.version.cuda)
+print("GPU available in this build/test environment:", torch.cuda.is_available())
+print("MPI:", MPI.Get_library_version().strip())
+print("All package checks passed")
+PY
+
+%help
+    Build on Linux x86_64 (including an x86_64 Lima VM):
+        apptainer build ising_ib_cuda.sif inverse-design-cuda-x86_64.def
+
+    Test packages on any Linux x86_64 host (GPU not required):
+        apptainer test ising_ib_cuda.sif
+
+    Run a script on an NVIDIA GPU Linux host:
+        apptainer exec --nv ising_ib_cuda.sif python script.py
+
+    Check GPU availability on an NVIDIA GPU Linux host:
+        apptainer exec --nv ising_ib_cuda.sif python -c \
+            'import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else "No CUDA GPU")'
+
+    MPI (using a compatible host Open MPI launcher and NVIDIA GPU):
+        mpirun -np 4 apptainer exec --nv ising_ib_cuda.sif python script.py
+
+    CUDA 12.6 libraries are packaged by the PyTorch pip installation.
+    Runtime NVIDIA drivers / devices are supplied by the GPU host with --nv.
+    On a Mac without an NVIDIA GPU, torch.cuda.is_available() is False.
+    For multi-node execution, the host and container MPI builds must be compatible.

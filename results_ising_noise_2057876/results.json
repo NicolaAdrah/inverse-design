@@ -1,0 +1,167 @@
+{
+  "config": {
+    "n_spins": 60,
+    "ratio": 0.6,
+    "n_test": 2048,
+    "teacher_seed": 7,
+    "data_seed": 17,
+    "init_seed": 27,
+    "training_seed": 7,
+    "a_mean": 0.1,
+    "a_std": 0.02,
+    "b_std": 0.0,
+    "acquisition_noise": 0.0,
+    "regularized_batch_size": 1,
+    "parameterized_batch_size": 1,
+    "vanilla_batch_size": 1,
+    "lambdas": [
+      0.01,
+      0.03,
+      0.05,
+      0.1,
+      0.2,
+      0.3,
+      0.6,
+      1
+    ],
+    "regularized_lrs": [
+      0.1,
+      0.3,
+      0.6,
+      0.9,
+      1.2,
+      1.5,
+      1.8
+    ],
+    "regularized_fresh_noise": 0.0,
+    "regularized_steps": 300000,
+    "parameterized_lrs": [
+      0.1,
+      0.2,
+      0.3,
+      0.4,
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      0.9
+    ],
+    "parameterized_noises": [
+      0.0,
+      0.2,
+      0.3,
+      0.4,
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      1.0
+    ],
+    "parameterized_steps": 300000,
+    "vanilla_lrs": [
+      0.1,
+      0.3,
+      0.6,
+      0.9,
+      1.2,
+      1.5
+    ],
+    "vanilla_fresh_noise": 0.0,
+    "vanilla_steps": 300000,
+    "n_repeats": 10,
+    "log_every": 1000,
+    "ratio_window": 1000,
+    "ratio_mode": "mean_step",
+    "ratio_epsilon": 1e-12,
+    "ratio_mask_small": true,
+    "plot_clean_train": true,
+    "latent_limit": 20.0,
+    "weight_limit": 100.0,
+    "hist_bins": 61
+  },
+  "d": 1770,
+  "N": 1062,
+  "actual_ratio": 0.6,
+  "selected": {
+    "regularized": {
+      "settings": {
+        "batch_size": 1,
+        "lam": 0.1,
+        "lr": 1.8,
+        "fresh_noise": 0.0,
+        "steps": 300000
+      },
+      "protocol": "randomized",
+      "val_mse": 3.096171237973045e-30,
+      "test_mse": 3.065075187520162e-30,
+      "D1": 2.3188728714984563e-12
+    },
+    "parameterized": {
+      "settings": {
+        "batch_size": 1,
+        "lr": 0.9,
+        "fresh_noise": 0.4,
+        "steps": 300000
+      },
+      "protocol": "randomized",
+      "val_mse": 2.6752082637637995e-33,
+      "test_mse": 2.738910653623561e-33,
+      "D1": 2.6645352591003756e-16
+    },
+    "vanilla": {
+      "settings": {
+        "lam": 0.0,
+        "lr": 1.5,
+        "fresh_noise": 0.0,
+        "steps": 300000,
+        "batch_size": 1
+      },
+      "protocol": "randomized",
+      "val_mse": 0.4040313417605649,
+      "test_mse": 0.40426953817325806,
+      "D1": 905.3533314576437
+    }
+  },
+  "selection": "mean validation MSE over the randomized runs (search_best_settings.py --protocol randomized)",
+  "metrics": {
+    "parameterized": {
+      "n_repeats": 10,
+      "D1_mean": 2.6645352591003756e-16,
+      "D1_std": 1.5857156540161843e-16,
+      "MAE_mean": 1.5053871520341104e-19,
+      "MAE_std": 8.958845502916296e-20,
+      "clean_train_mse_mean": 2.540123874297847e-33,
+      "clean_train_mse_std": 2.0608650859362836e-33,
+      "observed_train_mse_mean": 2.540123874297847e-33,
+      "observed_train_mse_std": 2.0608650859362836e-33,
+      "test_mse_mean": 2.5273410661323378e-33,
+      "test_mse_std": 1.8083778964658686e-33
+    },
+    "regularized": {
+      "n_repeats": 10,
+      "D1_mean": 2.2702173474442588e-12,
+      "D1_std": 1.3533015775594178e-13,
+      "MAE_mean": 1.2826086708724626e-15,
+      "MAE_std": 7.645771624629482e-17,
+      "clean_train_mse_mean": 4.1286859999578036e-30,
+      "clean_train_mse_std": 5.942745205628911e-31,
+      "observed_train_mse_mean": 4.1286859999578036e-30,
+      "observed_train_mse_std": 5.942745205628911e-31,
+      "test_mse_mean": 2.8946997898038584e-30,
+      "test_mse_std": 2.879924105120275e-31
+    },
+    "vanilla": {
+      "n_repeats": 10,
+      "D1_mean": 892.9643996917305,
+      "D1_std": 2.3643862199016824e-10,
+      "MAE_mean": 0.5044996608427856,
+      "MAE_std": 1.335691229271797e-13,
+      "clean_train_mse_mean": 1.1107334365193743e-22,
+      "clean_train_mse_std": 4.0706662105062556e-23,
+      "observed_train_mse_mean": 1.1107334365193743e-22,
+      "observed_train_mse_std": 4.0706662105062556e-23,
+      "test_mse_mean": 0.4088158592178597,
+      "test_mse_std": 1.339183519205349e-13
+    }
+  }
+}

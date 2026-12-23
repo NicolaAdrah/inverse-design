@@ -1,0 +1,21 @@
+# Python caches
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+.claude/
+
+# Large or machine-specific outputs (not pushed)
+data/
+logs/
+container/*.sif
+results/
+results_*/
+# ... except the Ising run reported in the paper (8 MB)
+!results_ising_noise_2057876/
+
+# SLURM job scripts (specific to our cluster); env.sh is needed by everyone
+*.sh
+!env.sh

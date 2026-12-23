@@ -1,0 +1,40 @@
+{
+  "regularized": {
+    "settings": {
+      "batch_size": 1,
+      "lam": 0.1,
+      "lr": 1.8,
+      "fresh_noise": 0.0,
+      "steps": 300000
+    },
+    "protocol": "randomized",
+    "val_mse": 3.096171237973045e-30,
+    "test_mse": 3.065075187520162e-30,
+    "D1": 2.3188728714984563e-12
+  },
+  "parameterized": {
+    "settings": {
+      "batch_size": 1,
+      "lr": 0.9,
+      "fresh_noise": 0.4,
+      "steps": 300000
+    },
+    "protocol": "randomized",
+    "val_mse": 2.6752082637637995e-33,
+    "test_mse": 2.738910653623561e-33,
+    "D1": 2.6645352591003756e-16
+  },
+  "vanilla": {
+    "settings": {
+      "lam": 0.0,
+      "lr": 1.5,
+      "fresh_noise": 0.0,
+      "steps": 300000,
+      "batch_size": 1
+    },
+    "protocol": "randomized",
+    "val_mse": 0.4040313417605649,
+    "test_mse": 0.40426953817325806,
+    "D1": 905.3533314576437
+  }
+}
